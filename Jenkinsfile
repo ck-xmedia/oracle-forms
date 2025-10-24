@@ -5,7 +5,6 @@ pipeline {
     JAVA_VERSION   = '17'
     MAVEN_VERSION  = '3.9.9'
     MAVEN_OPTS     = '-Dmaven.repo.local=.m2/repository'
-    // M2_HOME and PATH will be set dynamically after install if needed
   }
 
   options {
@@ -17,112 +16,102 @@ pipeline {
     stage('Environment Setup') {
       steps {
         script {
-          echo '🔍 Checking Java & Maven environment...'
+          echo '🔍 Preparing Java & Maven for Docker-friendly environments...'
 
-          // Helper to run root or sudo based on availability
-          def runPkg = { cmd ->
-            def haveSudo = sh(script: 'command -v sudo >/dev/null 2>&1 && echo yes || echo no', returnStdout: true).trim() == 'yes'
-            if (haveSudo) {
-              sh "sudo ${cmd}"
-            } else {
-              sh cmd
-            }
-          }
+          // Figure out SUDO prefix (empty inside most containers)
+          def SUDO = sh(script: 'command -v sudo >/dev/null 2>&1 && echo sudo || echo ""', returnStdout: true).trim()
+          echo "SUDO helper: '${SUDO ?: "(none)"}'"
 
           // Detect package manager
-          def pkgMgr = sh(script: '''
+          def PKG = sh(script: '''
             if command -v apt-get >/dev/null 2>&1; then echo apt;
             elif command -v dnf >/dev/null 2>&1; then echo dnf;
             elif command -v yum >/dev/null 2>&1; then echo yum;
             elif command -v apk >/dev/null 2>&1; then echo apk;
             else echo none; fi
           ''', returnStdout: true).trim()
+          echo "Package manager: ${PKG}"
 
-          // Ensure basic tools
-          try {
-            sh 'command -v curl >/dev/null 2>&1 || true'
-          } catch (ignored) {}
+          // Small helper to run package commands with/without sudo
+          def pkg = { String cmd ->
+            if (SUDO) { sh "${SUDO} ${cmd}" } else { sh cmd }
+          }
+
+          // Ensure curl exists (needed for Maven tarball fallback)
           if (sh(script: 'command -v curl >/dev/null 2>&1 && echo ok || echo no', returnStdout: true).trim() != 'ok') {
-            if (pkgMgr != 'none') {
+            if (PKG != 'none') {
               echo '📦 Installing curl...'
-              if (pkgMgr == 'apt') { runPkg('apt-get update -y'); runPkg('apt-get install -y curl'); }
-              else if (pkgMgr == 'dnf') { runPkg('dnf install -y curl'); }
-              else if (pkgMgr == 'yum') { runPkg('yum install -y curl'); }
-              else if (pkgMgr == 'apk') { runPkg('apk add --no-cache curl'); }
+              if (PKG == 'apt') { pkg('apt-get update -y'); pkg('apt-get install -y curl') }
+              if (PKG == 'dnf') { pkg('dnf install -y curl') }
+              if (PKG == 'yum') { pkg('yum install -y curl') }
+              if (PKG == 'apk') { pkg('apk add --no-cache curl') }
+            } else {
+              error('curl is required but no package manager is available.')
             }
           }
 
-          // --- Java check/install ---
-          def javaOk = false
+          // -------- Java check / install ----------
+          def javaOK = false
           try {
-            def out = sh(script: 'java -version 2>&1 | head -n1', returnStdout: true).trim()
-            echo "✅ Found Java: ${out}"
-            def m = (out =~ /version "(\\d+)(?:[\\.\\-_].*)?"/)
+            def line = sh(script: 'java -version 2>&1 | head -n1', returnStdout: true).trim()
+            echo "✅ Found Java: ${line}"
+            def m = (line =~ /version "(\\d+)(?:[\\.\\-_].*)?"/)
             if (m) {
-              def ver = m[0][1] as int
-              if (ver >= (env.JAVA_VERSION as int)) {
-                javaOk = true
-                echo "✅ Java version ${ver} meets requirement ${env.JAVA_VERSION}"
+              def cur = (m[0][1] as int)
+              if (cur >= (env.JAVA_VERSION as int)) {
+                javaOK = true
+                echo "✅ Java ${cur} meets requirement ${env.JAVA_VERSION}"
               } else {
-                echo "⚠️ Java version ${ver} < required ${env.JAVA_VERSION}"
+                echo "⚠️ Java ${cur} < required ${env.JAVA_VERSION}"
               }
             }
-          } catch (e) {
-            echo "❌ Java not found: ${e.getMessage()}"
-          }
+          } catch (ignored) { echo '❌ Java not found.' }
 
-          if (!javaOk) {
+          if (!javaOK) {
             echo "📦 Installing OpenJDK ${env.JAVA_VERSION}..."
-            if (pkgMgr == 'apt') {
-              runPkg('apt-get update -y')
-              runPkg("apt-get install -y openjdk-${env.JAVA_VERSION}-jdk")
-            } else if (pkgMgr == 'dnf') {
-              runPkg("dnf install -y java-${env.JAVA_VERSION}-openjdk java-${env.JAVA_VERSION}-openjdk-devel")
-            } else if (pkgMgr == 'yum') {
-              runPkg("yum install -y java-${env.JAVA_VERSION}-openjdk java-${env.JAVA_VERSION}-openjdk-devel")
-            } else if (pkgMgr == 'apk') {
-              runPkg("apk add --no-cache openjdk${env.JAVA_VERSION}-jre openjdk${env.JAVA_VERSION}-jdk")
+            if (PKG == 'apt') {
+              pkg('apt-get update -y')
+              pkg("apt-get install -y openjdk-${env.JAVA_VERSION}-jdk")
+            } else if (PKG == 'dnf') {
+              pkg("dnf install -y java-${env.JAVA_VERSION}-openjdk java-${env.JAVA_VERSION}-openjdk-devel")
+            } else if (PKG == 'yum') {
+              pkg("yum install -y java-${env.JAVA_VERSION}-openjdk java-${env.JAVA_VERSION}-openjdk-devel")
+            } else if (PKG == 'apk') {
+              // Alpine uses package names like openjdk17
+              pkg("apk add --no-cache openjdk${env.JAVA_VERSION}-jre openjdk${env.JAVA_VERSION}-jdk")
             } else {
-              error("No supported package manager found to install Java. Please provide Java ${env.JAVA_VERSION}.")
+              error("No supported package manager to install Java ${env.JAVA_VERSION}.")
             }
             sh 'java -version 2>&1 | head -n1'
           }
 
-          // --- Maven check/install ---
-          def mavenOk = false
+          // -------- Maven check / install ----------
+          def mvnOK = false
           try {
-            def mvnOut = sh(script: 'mvn -v | head -n1', returnStdout: true).trim()
-            echo "✅ Found Maven: ${mvnOut}"
-            mavenOk = true
-          } catch (e) {
-            echo "ℹ️ Maven not found; will install."
-          }
+            def mvnLine = sh(script: 'mvn -v | head -n1', returnStdout: true).trim()
+            echo "✅ Found Maven: ${mvnLine}"
+            mvnOK = true
+          } catch (ignored) { echo 'ℹ️ Maven not found.' }
 
-          if (!mavenOk) {
-            def installedViaPkg = false
-            if (pkgMgr != 'none') {
-              echo "📦 Trying to install Maven via ${pkgMgr}..."
+          if (!mvnOK) {
+            def pkgInstalled = false
+            if (PKG != 'none') {
+              echo "📦 Trying to install Maven via ${PKG}..."
               try {
-                if (pkgMgr == 'apt') {
-                  runPkg('apt-get update -y')
-                  runPkg('apt-get install -y maven')
-                } else if (pkgMgr == 'dnf') {
-                  runPkg('dnf install -y maven')
-                } else if (pkgMgr == 'yum') {
-                  runPkg('yum install -y maven')
-                } else if (pkgMgr == 'apk') {
-                  runPkg('apk add --no-cache maven')
-                }
+                if (PKG == 'apt') { pkg('apt-get update -y'); pkg('apt-get install -y maven') }
+                if (PKG == 'dnf') { pkg('dnf install -y maven') }
+                if (PKG == 'yum') { pkg('yum install -y maven') }
+                if (PKG == 'apk') { pkg('apk add --no-cache maven') }
                 sh 'mvn -v | head -n1'
-                installedViaPkg = true
+                pkgInstalled = true
                 echo '✅ Maven installed via package manager.'
               } catch (ignored) {
-                echo "⚠️ Package manager Maven install failed; falling back to binary tarball."
+                echo '⚠️ Package manager Maven install failed; using tarball fallback.'
               }
             }
 
-            if (!installedViaPkg) {
-              // Fallback: download Maven to workspace and export PATH
+            if (!pkgInstalled) {
+              // Download Apache Maven tarball into workspace and export PATH
               sh """
                 set -eux
                 MAVEN_VER="${MAVEN_VERSION}"
@@ -135,15 +124,14 @@ pipeline {
                 fi
                 tar -xzf "\$TARBALL"
               """
-              // Wire up PATH for the rest of this build
               env.M2_HOME = "${env.WORKSPACE}/.maven/apache-maven-${env.MAVEN_VERSION}"
               env.PATH = "${env.M2_HOME}/bin:${env.PATH}"
               sh 'mvn -v | head -n1'
-              echo '✅ Maven installed from tarball and PATH updated.'
+              echo '✅ Maven installed via tarball; PATH updated for this build.'
             }
           }
 
-          // Show final tool versions
+          // Final sanity
           sh '''
             echo "—— Tool Versions ——"
             java -version 2>&1 | head -n1 || true
