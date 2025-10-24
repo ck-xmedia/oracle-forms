@@ -1,0 +1,92 @@
+package com.forms.to.angular.oracle_form.guay_curso.pdf;
+
+
+import java.io.IOException;
+
+import com.forms.to.angular.oracle_form.guay_curso.entities.GuayCurso;
+import com.lowagie.text.DocumentException;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Component;
+import org.thymeleaf.TemplateEngine;
+import org.thymeleaf.context.Context;
+import org.xhtmlrenderer.pdf.ITextRenderer;
+
+import java.io.ByteArrayOutputStream;
+import java.io.OutputStream;
+
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+
+
+
+
+
+@Component
+public class GuayCursoPDFGeneration {
+
+
+    @Autowired
+    private TemplateEngine templateEngine;
+
+    public Map<String, String> generate(List<GuayCurso> guayCurso) throws IOException, DocumentException {
+        Map<String, String> response = new HashMap<>();
+        try{
+            LocalDate currentDate = LocalDate.now();
+            DateTimeFormatter formatter = DateTimeFormatter.ofPattern("dd-MMM-yy");
+            String formattedDate = currentDate.format(formatter);
+
+
+            Context context = new Context();
+            context.setVariable("guayCurso", guayCurso);
+            context.setVariable("formattedDate", formattedDate);
+            String processedHtml = templateEngine.process("guay_curso_template", context);
+
+            String pdfName = "Guay_Curso_" + System.currentTimeMillis() + ".pdf";
+            String pdfDirectory = "src/main/resources/pdf_files/guaycurso/";
+            String pdfFilePath = pdfDirectory + pdfName;
+            // String pdfFilePath =pdfName;
+
+            ITextRenderer renderer = new ITextRenderer();
+            renderer.setDocumentFromString(processedHtml);
+            renderer.layout();
+
+            try (FileOutputStream fos = new FileOutputStream(pdfFilePath)) {
+                renderer.createPDF(fos);
+            }
+
+            Thread.sleep(3000);
+
+            // String pdfLink = "https://angularforms.mo.vc/" + pdfFilePath;
+            String pdfLink = "https://oracle.mo.vc/api/guaycurso/guaycurso_pdfview?filename=" + pdfName;
+ 
+            response.put("pdf_link", pdfLink);
+            response.put("pdf_name", pdfFilePath);
+
+            return response;
+        } catch (Exception e) {
+            
+            System.err.println("Unexpected error: " + e.getMessage());
+            e.printStackTrace();
+            response.put("pdf_link", null);
+            response.put("pdf_name", null);
+            return response; 
+        }
+    }
+    
+}
